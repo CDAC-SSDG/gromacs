@@ -158,10 +158,6 @@ public:
                 GMX_DOUBLE && inputExt_ == efH5MD,
                 "Cannot yet read single-precision H5MD trajectory with double-precision build");
         messages.appendIf(outputExt_ == efH5MD, "H5MD output is not yet implemented");
-        // TODO: Remove this conditional once the leak is fixed (see #5713).
-        messages.appendIf((outputExt_ == efPDB || outputExt_ == efGRO || outputExt_ == efG96)
-                                  && (CMAKE_BUILD_TYPE == CMAKE_BUILD_TYPE_ASAN),
-                          "Build type is ASAN and trjconv leaks for PDB/GRO/G96 output");
         // TODO: Remove this conditional once a fix is in (see #5747).
         messages.appendIf(inputExt_ == efTNG && outputExt_ == efTNG,
                           "TNG to TNG conversion is currently broken");
@@ -481,6 +477,53 @@ INSTANTIATE_TEST_SUITE_P(Works,
                          ::testing::Combine(::testing::ValuesIn(g_fromTrajectoryFiles),
                                             ::testing::Values(-1, 0, 0.3, 1, 999999)),
                          nameOfTrjconvDumpTest);
+
+//! \brief Test fixture for gmx trjconv -pbc (option) tests
+class TrjconvPbcTest : public CommandLineTestBase, public ::testing::WithParamInterface<const char*>
+{
+};
+
+TEST_P(TrjconvPbcTest, MoleculeCrossingBox)
+{
+    auto&             cmdline = commandLine();
+    TprAndFileManager tprManager("spc2-traj");
+    StdioTestHelper   stdioHelper(&fileManager());
+
+    SCOPED_TRACE("Test -pbc <GetParam()> option for trajectory with molecule broken across PBC");
+    setInputFile("-f", fileManager().getInputFilePath("spc2-traj-shifted-across-pbc-boundaries.gro"));
+    setInputFile("-s", tprManager.tprName());
+    setInputFile("-n", "spc2.ndx");
+    setOutputFile("-o", "out.gro", ExactTextMatch());
+    cmdline.addOption("-pbc", GetParam());
+    cmdline.addOption("-dump", 0); // Only test the first frame
+
+    stdioHelper.redirectStringToStdin("System");
+    ASSERT_EQ(0, gmx_trjconv(cmdline.argc(), cmdline.argv()));
+    checkOutputFiles();
+}
+
+//! Help GoogleTest name our test cases.
+std::string nameOfPbcTest(const testing::TestParamInfo<const char*>& info)
+{
+    std::string testName = info.param;
+
+    // Note that the returned names must be unique and may use only
+    // alphanumeric ASCII characters. It's not supposed to contain
+    // underscores (see the GoogleTest FAQ
+    // why-should-test-suite-names-and-test-names-not-contain-underscore),
+    // but doing so works for now, is likely to remain so, and makes
+    // such test names much more readable.
+    testName = replaceAll(testName, "-", "_");
+    testName = replaceAll(testName, ".", "_");
+    testName = replaceAll(testName, " ", "_");
+    return testName;
+}
+
+INSTANTIATE_TEST_SUITE_P(Works,
+                         TrjconvPbcTest,
+                         ::testing::Values("mol", "res", "atom", "nojump", "whole"),
+                         nameOfPbcTest);
+
 } // namespace
 } // namespace test
 } // namespace gmx
