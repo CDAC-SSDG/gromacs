@@ -105,7 +105,8 @@ public:
 
     inline void enqueueWait(const DeviceStream& deviceStream)
     {
-#    if defined(ACPP_EXT_ENQUEUE_CUSTOM_OPERATION) || defined(HIPSYCL_EXT_ENQUEUE_CUSTOM_OPERATION) || defined(PARAS_EXT_ENQUEUE_CUSTOM_OPERATION)
+#    if defined(ACPP_EXT_ENQUEUE_CUSTOM_OPERATION) || defined(HIPSYCL_EXT_ENQUEUE_CUSTOM_OPERATION) \
+            || defined(PARAS_EXT_ENQUEUE_CUSTOM_OPERATION)
         // Submit an empty operation that depends on all the events recorded
         // but avoids returning a (useless) event.
         gmx::syclSubmitWithCghWithoutEvent(deviceStream.stream(),

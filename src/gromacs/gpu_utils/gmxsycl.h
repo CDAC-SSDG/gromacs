@@ -66,13 +66,13 @@ static const sycl::property_list sc_syclDiscardEventProperty_list{
 #endif
 
 #if GMX_SYCL_PARAS
-    #if PARAS_CUDA_BACKEND
-        constexpr sycl::backend sc_syclBackend = sycl::backend::cuda;
-    #elif PARAS_HIP_BACKEND
-        constexpr sycl::backend sc_syclBackend = sycl::backend::hip;
-    #else
-        constexpr sycl::backend sc_syclBackend = sycl::backend::host;
-    #endif
+#    if PARAS_CUDA_BACKEND
+constexpr sycl::backend sc_syclBackend = sycl::backend::cuda;
+#    elif PARAS_HIP_BACKEND
+constexpr sycl::backend sc_syclBackend = sycl::backend::hip;
+#    else
+constexpr sycl::backend sc_syclBackend = sycl::backend::host;
+#    endif
 #endif
 
 #if GMX_SYCL_ENABLE_HANDLER_FREE_SUBMISSION
