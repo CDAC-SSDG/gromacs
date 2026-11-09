@@ -104,14 +104,7 @@ static sycl::property_list makeQueuePropertyList(const bool                 enab
 #    else
     if (deviceContext.deviceInfo().deviceVendor == DeviceVendor::Nvidia)
     {
-#        if GMX_ACPP_HAVE_CUDA_TARGET
-        const auto status = cudaDeviceGetStreamPriorityRange(&lowPrioValue, &highPrioValue);
-        if (status != cudaSuccess)
-        {
-            GMX_THROW(gmx::InternalError("cudaDeviceGetStreamPriorityRange failed"));
-        }
-#        endif
-#        if GMX_PARAS_HAVE_CUDA_TARGET
+#        if GMX_ACPP_HAVE_CUDA_TARGET || GMX_PARAS_HAVE_CUDA_TARGET
         const auto status = cudaDeviceGetStreamPriorityRange(&lowPrioValue, &highPrioValue);
         if (status != cudaSuccess)
         {
@@ -121,20 +114,13 @@ static sycl::property_list makeQueuePropertyList(const bool                 enab
     }
     else if (deviceContext.deviceInfo().deviceVendor == DeviceVendor::Amd)
     {
-#        if GMX_ACPP_HAVE_HIP_TARGET
+#        if GMX_ACPP_HAVE_HIP_TARGET || GMX_PARAS_HAVE_HIP_TARGET
         const auto status = hipDeviceGetStreamPriorityRange(&lowPrioValue, &highPrioValue);
         if (status != hipSuccess)
         {
             GMX_THROW(gmx::InternalError("hipDeviceGetStreamPriorityRange failed"));
         }
-#        endif
-#        if GMX_PARAS_HAVE_HIP_TARGET
-        const auto status = hipDeviceGetStreamPriorityRange(&lowPrioValue, &highPrioValue);
-        if (status != hipSuccess)
-        {
-            GMX_THROW(gmx::InternalError("hipDeviceGetStreamPriorityRange failed"));
-        }
-#        endif
+#        endif    
     }
 #    endif
     normalPrioValue = (highPrioValue + lowPrioValue) / 2;

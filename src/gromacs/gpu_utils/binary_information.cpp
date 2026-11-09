@@ -113,7 +113,7 @@ std::string getSyclVersion()
 #    elif GMX_SYCL_ACPP
     return hipsycl::sycl::detail::version_string();
 #    elif GMX_SYCL_PARAS
-    return "ParaS SYCL";
+    return paras::sycl::detail::version_string();
 #    else
     GMX_THROW(gmx::InternalError("Not implemented for this SYCL build"));
 #    endif
