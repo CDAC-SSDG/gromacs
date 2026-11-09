@@ -120,7 +120,7 @@ static sycl::property_list makeQueuePropertyList(const bool                 enab
         {
             GMX_THROW(gmx::InternalError("hipDeviceGetStreamPriorityRange failed"));
         }
-#        endif    
+#        endif
     }
 #    endif
     normalPrioValue = (highPrioValue + lowPrioValue) / 2;
