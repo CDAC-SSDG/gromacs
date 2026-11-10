@@ -229,7 +229,6 @@ static gmx::GpuAwareMpiStatus getDeviceGpuAwareMpiStatus(const sycl::backend bac
 #elif GMX_SYCL_PARAS
         case sycl::backend::cuda: return gmx::checkMpiCudaAwareSupport();
         case sycl::backend::hip: return gmx::checkMpiHipAwareSupport();
-        case sycl::backend::level_zero: return gmx::checkMpiZEAwareSupport();
 
 #endif
         default: return gmx::GpuAwareMpiStatus::NotSupported;

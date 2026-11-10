@@ -196,16 +196,6 @@ DeviceStream::~DeviceStream()
         std::fprintf(stderr, "Error in SYCL queue: %s\n", e.what());
     }
 #endif
-#if GMX_SYCL_PARAS
-    try
-    {
-        synchronize();
-    }
-    catch (sycl::exception& e)
-    {
-        std::fprintf(stderr, "Error in SYCL queue: %s\n", e.what());
-    }
-#endif
 }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)

@@ -256,10 +256,10 @@ std::unordered_map<std::string, std::string> gpuDescriptions()
     descriptions["HIP driver/runtime"] = getHipDriverAndRuntimeVersionString();
 #elif GMX_SYCL_PARAS
     descriptions["SYCL version"]        = getSyclCompilerVersion();
-    descriptions["SYCL compiler"]       = "ParaS SYCL";
-    descriptions["SYCL compiler flags"] = "Available in CMake cache";
-    descriptions["SYCL GPU flags"]      = "Available in CMake cache";
-    descriptions["SYCL targets"]        = "ParaS Native Targets";
+    descriptions["SYCL compiler"]       = SYCL_PARAS_COMPILER;
+    descriptions["SYCL compiler flags"] = SYCL_PARAS_COMPILER_FLAGS;
+    descriptions["SYCL GPU flags"]      = SYCL_PARAS_DEVICE_COMPILER_FLAGS;
+    descriptions["SYCL targets"]        = SYCL_PARAS_TARGETS;
 
 #endif
     return descriptions;
