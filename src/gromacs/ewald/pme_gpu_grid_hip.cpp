@@ -52,8 +52,8 @@
 #include "gromacs/gpu_utils/devicebuffer_hip.h"
 #include "gromacs/gpu_utils/hiputils.h"
 #include "gromacs/hardware/device_information.h"
-#include "gromacs/math/functions.h"
 #include "gromacs/timing/wallcycle.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/template_mp.h"
 #include "gromacs/utility/vec.h"
 
@@ -580,7 +580,7 @@ __global__ void pmegrid_to_fftgrid(float* __restrict__ gm_realGrid,
     int fftidx   = ix * fftSize.y * fftSize.z + iy * fftSize.z + iz;
     int pmeIndex = ix * pmeSize.y * pmeSize.z + iy * pmeSize.z + iz;
 
-    if (pmeToFft)
+    if constexpr (pmeToFft)
     {
         gm_fftGrid[fftidx] = gm_realGrid[pmeIndex];
     }

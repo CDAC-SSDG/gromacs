@@ -51,9 +51,11 @@
 #include <gtest/gtest.h>
 
 #include "gromacs/fileio/filetypes.h"
+#include "gromacs/fileio/h5md/binary_information.h"
 #include "gromacs/topology/index.h"
 #include "gromacs/trajectory/trajectoryframe.h"
 #include "gromacs/utility/arrayref.h"
+#include "gromacs/utility/filestream.h"
 #include "gromacs/utility/message_string_collector.h"
 #include "gromacs/utility/real.h"
 #include "gromacs/utility/stringutil.h"
@@ -154,10 +156,8 @@ public:
                           "TNG support is not configured");
         messages.appendIf(!GMX_USE_HDF5 && (inputExt_ == efH5MD || outputExt_ == efH5MD),
                           "H5MD support is not configured");
-        messages.appendIf(
-                GMX_DOUBLE && inputExt_ == efH5MD,
-                "Cannot yet read single-precision H5MD trajectory with double-precision build");
-        messages.appendIf(outputExt_ == efH5MD, "H5MD output is not yet implemented");
+        messages.appendIf(endsWith(inputFile_, "-reduced.h5md") && !sz3CompressionIsAvailable(),
+                          "SZ3 support is not configured for reduced precision H5MD i/o");
         // TODO: Remove this conditional once a fix is in (see #5747).
         messages.appendIf(inputExt_ == efTNG && outputExt_ == efTNG,
                           "TNG to TNG conversion is currently broken");
@@ -271,7 +271,9 @@ TEST_P(TrjconvFormatToFormatTest, FullSystemWithoutTopology)
     MessageStringCollector skipMessages = getSkipMessagesIfNecessary();
     MessageStringContext skipMessagesExtraContext(&skipMessages, "Test is being skipped because:");
     skipMessages.appendIf(outputExt() == efPDB || outputExt() == efGRO || outputExt() == efTNG,
-                          "PDB, GRO and TNG output requires a present topology");
+                          "PDB, GRO, and TNG output requires a present topology");
+    skipMessages.appendIf(outputExt() == efH5MD && inputExt() != efH5MD,
+                          "H5MD output requires either an input H5MD file or a present topology");
     if (!skipMessages.isEmpty())
     {
         GTEST_SKIP() << skipMessages.toString();
@@ -366,7 +368,8 @@ std::string nameOfTest(const testing::TestParamInfo<std::tuple<const char*, Grom
 const char* const g_fromTrajectoryFiles[] = { "spc2-traj.trr",  "spc2-traj-double.trr",
                                               "spc2-traj.xtc",  "spc2-traj.gro",
                                               "spc2-traj.pdb",  "spc2-traj.g96",
-                                              "spc2-traj.h5md", "spc2-traj.tng" };
+                                              "spc2-traj.h5md", "spc2-traj-reduced.h5md",
+                                              "spc2-traj.tng" };
 
 //! List of file types to convert to.
 static const GromacsFileType g_toTrajectoryFormats[] = {
@@ -421,11 +424,11 @@ TEST_P(TrjconvDumpTest, DumpsFrame)
     {
         GTEST_SKIP() << "Cannot test H5MD reading if H5MD support is not configured";
     }
-    if (GMX_USE_HDF5 && GMX_DOUBLE && std::strstr(std::get<0>(GetParam()), ".h5md") != nullptr)
+    if (endsWith(std::get<0>(GetParam()), "-reduced.h5md") && !sz3CompressionIsAvailable())
     {
-        GTEST_SKIP() << "Cannot yet test H5MD reading from double precision since trajectory file "
-                        "is single precision";
+        GTEST_SKIP() << "Cannot test compressed H5MD reading if SZ3 support is not configured";
     }
+
     auto& cmdline = commandLine();
 
     setInputFile("-f", std::get<0>(GetParam()));
@@ -521,6 +524,123 @@ INSTANTIATE_TEST_SUITE_P(Works,
                          TrjconvPbcTest,
                          ::testing::Values("mol", "res", "atom", "nojump", "whole"),
                          nameOfPbcTest);
+
+//! \brief Test helper compound type for a sequence of particles with the same chain id
+struct ParticleChain
+{
+    //! Length of sequence
+    int length;
+    //! Chain ID for particles in sequence
+    char id;
+};
+
+class TrjconvChainIdTest : public test::CommandLineTestBase
+{
+public:
+    static void checkChainIds(const std::filesystem::path& fileName, ArrayRef<const ParticleChain> expectedChains)
+    {
+        TextInputFile pdbFile(fileName);
+        std::string   line;
+
+        int atomIndex  = 0;
+        int chainIndex = 0;
+        while (pdbFile.readLine(&line))
+        {
+            if (startsWith(line, "ATOM"))
+            {
+                ASSERT_LT(chainIndex, expectedChains.size())
+                        << "Output PDB file contains more chains than expected";
+
+                constexpr int chainIdIndexInAtomLine = 21;
+                const char    chainId                = line[chainIdIndexInAtomLine];
+                EXPECT_EQ(chainId, expectedChains[chainIndex].id) << "Chain ID mismatch in line: " << line;
+
+                ++atomIndex;
+                if (atomIndex >= expectedChains[chainIndex].length)
+                {
+                    ++chainIndex;
+                    atomIndex = 0;
+                }
+            }
+        }
+        EXPECT_EQ(chainIndex, expectedChains.size())
+                << "Last chain in output PDB file has too few particles";
+        pdbFile.close();
+    }
+};
+
+TEST_F(TrjconvChainIdTest, ChainIdsAreGeneratedAndWrittenToPdb)
+{
+    auto& cmdline = commandLine();
+
+    // Generate a .tpr that has no chain IDs
+    TprAndFileManager tprManager("OctaneSandwich");
+    tprManager.setInputConf("OctaneSandwich.gro");
+    tprManager.setPositionRestraintConf("OctaneSandwich.gro");
+    setInputFile("-f", "OctaneSandwich.gro");
+    setInputFile("-s", tprManager.tprName());
+    // Trigger trjconv to generate chain IDs for the output
+    const std::filesystem::path outputFile = setOutputFile("-o", "trjconv-out.pdb", NoTextMatch());
+
+    StdioTestHelper stdioHelper(&fileManager());
+    stdioHelper.redirectStringToStdin("System\n");
+
+    ASSERT_EQ(0, gmx_trjconv(cmdline.argc(), cmdline.argv()));
+    checkChainIds(outputFile,
+                  std::vector<ParticleChain>{ { 166, 'A' }, { 798, ' ' }, { 166, 'B' }, { 12691, ' ' } });
+}
+
+TEST_F(TrjconvChainIdTest, ChainIdsAreRetainedFromPdbTopology)
+{
+    auto& cmdline = commandLine();
+
+    setInputFile("-f", "lysozyme.gro");
+    setInputFile("-s", "lysozyme.pdb");
+    const std::filesystem::path outputFile = setOutputFile("-o", "trjconv-out.pdb", NoTextMatch());
+
+    StdioTestHelper stdioHelper(&fileManager());
+    stdioHelper.redirectStringToStdin("System\n");
+
+    ASSERT_EQ(0, gmx_trjconv(cmdline.argc(), cmdline.argv()));
+    checkChainIds(outputFile, std::vector<ParticleChain>{ { 156, 'B' } });
+}
+
+TEST_F(TrjconvChainIdTest, ChainIdsAreNotRetainedFromPdbInputConfWithGroTopology)
+{
+    auto& cmdline = commandLine();
+
+    // Due to current behavior of trjconv, chain IDs from an input .pdb conf
+    // are not retained since they are read from the input topology file.
+    // Adjust test accordingly if this is changes.
+    setInputFile("-f", "lysozyme.pdb");
+    setInputFile("-s", "lysozyme.gro");
+    const std::filesystem::path outputFile = setOutputFile("-o", "trjconv-out.pdb", NoTextMatch());
+
+    StdioTestHelper stdioHelper(&fileManager());
+    stdioHelper.redirectStringToStdin("System\n");
+
+    ASSERT_EQ(0, gmx_trjconv(cmdline.argc(), cmdline.argv()));
+    checkChainIds(outputFile, std::vector<ParticleChain>{ { 156, ' ' } });
+}
+
+TEST_F(TrjconvChainIdTest, ChainIdsAreNotRetainedFromPdbInputConfWithFullTopology)
+{
+    auto&             cmdline = commandLine();
+    TprAndFileManager tprManager("lysozyme");
+
+    // Due to current behavior of trjconv, chain IDs from an input .pdb conf
+    // are not retained since they are read from the input topology file.
+    // Adjust test accordingly if this is changes.
+    setInputFile("-f", "lysozyme.pdb");
+    setInputFile("-s", tprManager.tprName());
+    const std::filesystem::path outputFile = setOutputFile("-o", "trjconv-out.pdb", NoTextMatch());
+
+    StdioTestHelper stdioHelper(&fileManager());
+    stdioHelper.redirectStringToStdin("System\n");
+
+    ASSERT_EQ(0, gmx_trjconv(cmdline.argc(), cmdline.argv()));
+    checkChainIds(outputFile, std::vector<ParticleChain>{ { 156, ' ' } });
+}
 
 } // namespace
 } // namespace test

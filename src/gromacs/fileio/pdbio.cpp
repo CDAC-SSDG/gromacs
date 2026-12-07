@@ -47,7 +47,6 @@
 #include <string>
 
 #include "gromacs/fileio/gmxfio.h"
-#include "gromacs/math/functions.h"
 #include "gromacs/math/units.h"
 #include "gromacs/math/utilities.h"
 #include "gromacs/mdtypes/md_enums.h"
@@ -64,6 +63,7 @@
 #include "gromacs/utility/cstringutil.h"
 #include "gromacs/utility/enumerationhelpers.h"
 #include "gromacs/utility/fatalerror.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/futil.h"
 #include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/real.h"
@@ -875,6 +875,10 @@ void gmx_conect_done(gmx_conect conect)
 {
     gmx_conect_t* gc = conect;
 
+    if (gc == nullptr)
+    {
+        return;
+    }
     sfree(gc->conect);
     sfree(gc);
 }
@@ -905,6 +909,23 @@ void gmx_conect_add(gmx_conect conect, int ai, int aj)
         gc->conect[gc->nconect - 1].ai = ai;
         gc->conect[gc->nconect - 1].aj = aj;
     }
+}
+
+int gmx_conect_nconect(gmx_conect conect)
+{
+    const gmx_conect_t* gc = conect;
+
+    return (gc != nullptr) ? gc->nconect : 0;
+}
+
+void gmx_conect_get(gmx_conect conect, int i, int* ai, int* aj)
+{
+    const gmx_conect_t* gc = conect;
+
+    GMX_RELEASE_ASSERT(gc != nullptr, "Need a valid conect structure");
+    GMX_RELEASE_ASSERT(i >= 0 && i < gc->nconect, "Connection index out of range");
+    *ai = gc->conect[i].ai;
+    *aj = gc->conect[i].aj;
 }
 
 int read_pdbfile(FILE*      in,
@@ -998,7 +1019,8 @@ int read_pdbfile(FILE*      in,
                     }
                     if (std::strlen(c) > 0)
                     {
-                        std::strcpy(title, c);
+                        std::strncpy(title, c, STRLEN - 1);
+                        title[STRLEN - 1] = '\0';
                     }
                 }
                 break;
@@ -1033,12 +1055,13 @@ int read_pdbfile(FILE*      in,
                     {
                         if (bCOMPND)
                         {
-                            std::strcat(title, "; ");
-                            std::strcat(title, c);
+                            std::strncat(title, "; ", STRLEN - std::strlen(title) - 1);
+                            std::strncat(title, c, STRLEN - std::strlen(title) - 1);
                         }
                         else
                         {
-                            std::strcpy(title, c);
+                            std::strncpy(title, c, STRLEN - 1);
+                            title[STRLEN - 1] = '\0';
                         }
                     }
                     bCOMPND = TRUE;

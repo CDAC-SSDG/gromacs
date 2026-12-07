@@ -7,6 +7,16 @@ Bugs fixed
    Also, please use the syntax :issue:`number` to reference issues on GitLab, without
    a space between the colon and number!
 
+Require at least 100 integration steps for Nose-Hoover thermostat
+"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+
+The minimum required integration steps for the Nose-Hoover thermostat of 20
+was too low. This could lead to an overestimate of the fluctuation of the
+kinetic energy and temperature by up to 25%. Note that the averages were
+not affected.
+
+:issue:`5783`
+
 PDB with a box of size 1 Angstrom are interpreted as having no PBC
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 
@@ -39,3 +49,11 @@ CP2K version and reports a helpful fatal error if it requires
 This applies to CP2K 2027 or later, CP2K 2026.2 development builds, and
 unrecognized CP2K versions. Users are instructed to set the environment
 variable before launching |Gromacs|.
+
+Collective variables module (Colvars) fixes
+"""""""""""""""""""""""""""""""""""""""""""
+
+Below are issues fixed in the (`Colvars <https://colvars.github.io>`_) library (also included in the minor versions of the |Gromacs| 2026 release).
+
+- Improved restart consistency and fixes for multi-replica well-tempered metadynamics (Colvars repo pull request `820 <https://github.com/Colvars/colvars/pull/820>`_)
+- Fixed wrapping of extended-system variable coupled to orientationAngle (Colvars repo pull request `943 <https://github.com/Colvars/colvars/pull/943>`_)

@@ -54,7 +54,6 @@
 #include "gromacs/fileio/trxio.h"
 #include "gromacs/fileio/xvgr.h"
 #include "gromacs/gmxana/gmx_ana.h"
-#include "gromacs/math/functions.h"
 #include "gromacs/math/nrjac.h"
 #include "gromacs/math/units.h"
 #include "gromacs/mdtypes/md_enums.h"
@@ -70,6 +69,7 @@
 #include "gromacs/utility/basedefinitions.h"
 #include "gromacs/utility/cstringutil.h"
 #include "gromacs/utility/fatalerror.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/futil.h"
 #include "gromacs/utility/real.h"
 #include "gromacs/utility/smalloc.h"
@@ -927,8 +927,7 @@ int gmx_traj(int argc, char* argv[])
     }
     if ((flags == 0) && !bOB)
     {
-        fprintf(stderr, "Please select one or more output file options\n");
-        std::exit(0);
+        gmx_fatal(FARGS, "Please select one or more output file options");
     }
 
     read_first_frame(oenv, &status, ftp2fn(efTRX, NFILE, fnm), &fr, &timeControl, flags);

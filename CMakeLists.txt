@@ -64,7 +64,7 @@ endif()
 
 # The GROMACS convention is that these are the version number of the next
 # release that is going to be made from this branch.
-project(Gromacs VERSION 2027.0)
+project(Gromacs VERSION 2028.0)
 
 if(NOT CMAKE_CXX_STANDARD)
     set(CMAKE_CXX_STANDARD 17)
@@ -307,6 +307,8 @@ option(GMX_USE_HEFFTE "Use HeFFTe for distributed GPU FFT support with an MPI li
 
 option(GMX_USE_CUFFTMP "Use cuFFTMp for distributed FFT support. Used with CUDA backend." OFF)
 
+option(GMX_USE_DISTRIBUTED_ROCFFT "Use rocFFT with support for distributed FFT. Only for HIP backend" OFF)
+
 # Here the default GPU FFT library is set up depending
 # on the build configuration. Other choices are
 # available, these are just the defaults.
@@ -469,7 +471,7 @@ if(GMX_DOUBLE)
 else()
     set(GMX_DOUBLE_VALUE 0)
 endif()
-add_definitions(-DGMX_DOUBLE=${GMX_DOUBLE_VALUE})
+add_compile_definitions(GMX_DOUBLE=${GMX_DOUBLE_VALUE})
 list(APPEND INSTALLED_HEADER_DEFINITIONS "-DGMX_DOUBLE=${GMX_DOUBLE_VALUE}")
 
 option(GMX_IMD "Enable Interactive Molecular Dynamics (IMD) sessions, e.g. with VMD" ON)
@@ -754,12 +756,14 @@ if(GMX_THREAD_MPI)
 endif()
 # If atomics are manually disabled a define is needed because atomics.h doesn't depend on config.h
 if (TMPI_ATOMICS_DISABLED)
-   add_definitions(-DTMPI_ATOMICS_DISABLED)
+   add_compile_definitions(TMPI_ATOMICS_DISABLED)
 endif()
 
 include(gmxManageTNG)
 
 include(gmxManageHDF5)
+
+include(gmxManageSZ3)
 
 include(gmxManageLmfit)
 
@@ -778,6 +782,8 @@ else()
     set(GMX_HAVE_COLVARS 0 CACHE INTERNAL "Is colvars found?")
 endif()
 mark_as_advanced(GMX_HAVE_COLVARS)
+
+include(gmxManageLepton)
 
 include(gmxManagePlumed)
 
@@ -942,6 +948,21 @@ if(GMX_USE_CUFFTMP)
     set(GMX_USE_cuFFTMp ${cuFFTMp_FOUND})
 endif()
 
+if(GMX_USE_DISTRIBUTED_ROCFFT)
+     if(NOT GMX_GPU_HIP)
+         message(FATAL_ERROR "Distributed rocFFT requires a HIP build")
+     endif()
+     if(NOT GMX_GPU_FFT_ROCFFT)
+         message(FATAL_ERROR "Distributed rocFFT needs rocFFT as FFT backend")
+     endif()
+     if (NOT GMX_LIB_MPI)
+         message(FATAL_ERROR "Distributed rocFFT requires a library MPI build")
+     endif()
+     if (GMX_USE_Heffte)
+         message(FATAL_ERROR "Can not have distributed rocFFT and HeFFTe active at the same time")
+     endif()
+endif()
+
 # Set NVSHMEM host and device libs
 include(gmxManageNvshmem)
 
@@ -955,7 +976,7 @@ if(WIN32)
     set(GMX_NATIVE_WINDOWS 1)
     # This makes windows.h not declare min/max as macros that would break
     # C++ code using std::min/std::max.
-    add_definitions(-DNOMINMAX)
+    add_compile_definitions(NOMINMAX)
 endif()
 
 

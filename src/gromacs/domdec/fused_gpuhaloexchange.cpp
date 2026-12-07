@@ -53,8 +53,8 @@
 #include <numeric>
 
 #include "gromacs/gpu_utils/hostallocator.h"
-#include "gromacs/math/functions.h"
 #include "gromacs/timing/wallcycle.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/stringutil.h"
 
@@ -316,6 +316,14 @@ void FusedGpuHaloExchange::reinitAllHaloExchanges(gmx_domdec_t*          dd,
         }
 
         const gmx_domdec_comm_dim_t& cd = comm.cd[dimIndex];
+
+        if (!cd.receiveInPlace)
+        {
+            gmx_fatal(FARGS,
+                      "The NVSHMEM-based GPU halo exchange does not support domain decompositions "
+                      "with multiple pulses along the second or third dimension. Change the "
+                      "decomposition setting (-dd) or unset GMX_ENABLE_NVSHMEM.");
+        }
 
         for (int pulse = 0; pulse < cd.numPulses(); pulse++)
         {

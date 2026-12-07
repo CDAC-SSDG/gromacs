@@ -168,12 +168,16 @@ SimulationWorkload createSimulationWorkload(const gmx::MDLogger& mdlog,
     // Disallow use of native FFT libraries until ext_codeplay_enqueue_native_command is used.
     constexpr bool haveSyclWithGraphIncompatibleGpuFftLibrary =
             GMX_GPU_SYCL && !(GMX_GPU_FFT_BBFFT || GMX_GPU_FFT_MKL || GMX_GPU_FFT_ONEMATH);
+    // The SD update kernel takes the step number by value to seed its random noise,
+    // so the noise would repeat when Graphs are used.
+    const bool sdIntegratorPreventsMdGpuGraph = inputrec.eI == IntegrationAlgorithm::SD1;
     simulationWorkload.useMdGpuGraph =
             devFlags.enableCudaGraphs && useGpuForUpdate
             && (simulationWorkload.haveSeparatePmeRank ? simulationWorkload.useGpuPmePpCommunication : true)
             && (havePpDomainDecomposition ? simulationWorkload.useGpuHaloExchange : true)
             && (havePpDomainDecomposition ? (GMX_THREAD_MPI > 0) : true)
-            && !(haveSyclWithGraphIncompatibleGpuFftLibrary && simulationWorkload.useGpuPmeFft);
+            && !(haveSyclWithGraphIncompatibleGpuFftLibrary && simulationWorkload.useGpuPmeFft)
+            && !sdIntegratorPreventsMdGpuGraph;
 
     // When PME on a seperate rank is on a CPU, the
     // DeviceStreamManager does not have a PME stream and thus none of
@@ -261,6 +265,64 @@ DomainLifetimeWorkload setupDomainLifetimeWorkload(const t_inputrec&         inp
     return domainWork;
 }
 
+// Run release assertions that StepWorkload is internally consistent
+static void validateStepWorkload(const SimulationWorkload& simulationWork,
+                                 const StepWorkload&       stepWork,
+                                 int64_t                   step,
+                                 const OutputControl&      outputControl)
+{
+    if (!stepWork.computeSlowForces)
+    {
+        GMX_RELEASE_ASSERT(!(stepWork.computeEnergy || stepWork.computeVirial || stepWork.computeDhdl),
+                           "Energies, virial or dH/dlambda were requested on "
+                           "a fast MTS step, where they would lack the slow components");
+    }
+    GMX_RELEASE_ASSERT(
+            !(stepWork.copyReducedFFromGpu && stepWork.copyFinalFFromGpu),
+            "The final forces copied from the GPU would overwrite the forces modified on the host");
+    GMX_RELEASE_ASSERT(!(stepWork.copyFinalFToGpu && stepWork.copyFinalFFromGpu),
+                       "The final forces should be either on the host or on the GPU");
+    GMX_RELEASE_ASSERT(!(stepWork.copyReducedFFromGpu && simulationWork.useGpuUpdate) || stepWork.copyFinalFToGpu,
+                       "Forces modified on the host should be copied back for the GPU update");
+
+    // Keep the new force-copy flags equivalent to the conditions they replace.
+    GMX_RELEASE_ASSERT(
+            stepWork.copyFinalFFromGpu
+                    == (stepWork.useGpuFBufferOps && simulationWork.useGpuUpdate
+                        && !stepWork.spreadVsiteForcesOnHost && !simulationWork.useCpuPmePpCommunication
+                        && do_per_step(step, outputControl.nstfout)),
+            "Force output needs a GPU download only when forces are not already on the host");
+    // Virtual-site forces must be spread exactly once, either on the host or on the GPU
+    GMX_RELEASE_ASSERT(!(stepWork.spreadVsiteForcesOnHost && stepWork.spreadVsiteForcesOnGpu),
+                       "Virtual-site forces must not be spread both on the host and on the GPU");
+    GMX_RELEASE_ASSERT(
+            (stepWork.spreadVsiteForcesOnHost || stepWork.spreadVsiteForcesOnGpu)
+                    == (simulationWork.haveVirtualSites && stepWork.computeForces),
+            "Virtual-site forces must be spread when there are virtual sites and forces");
+    GMX_RELEASE_ASSERT(!stepWork.spreadVsiteForcesOnGpu || simulationWork.useGpuUpdate,
+                       "Virtual-site forces can only be spread on the GPU within the GPU update");
+    if (simulationWork.useGpuUpdate)
+    {
+        // GPU update currently excludes separate CPU PME ranks (see decideWhetherToUseGpuForUpdate).
+        // Thus any staged PME forces are from GPU PME. Virtual sites are spread on the GPU during
+        // update, unless they are spread on the host (see setupStepWorkload()).
+        GMX_RELEASE_ASSERT(
+                stepWork.copyFinalFToGpu
+                        == ((simulationWork.useGpuPme && simulationWork.useCpuPmePpCommunication)
+                            || !stepWork.useGpuFBufferOps || stepWork.spreadVsiteForcesOnHost),
+                "GPU update needs a force upload after CPU reduction, staged GPU PME communication "
+                "or host-side VSite spreading");
+        GMX_RELEASE_ASSERT(!stepWork.copyFinalFToGpu
+                                   == (stepWork.useGpuFBufferOps && !simulationWork.useCpuPmePpCommunication
+                                       && !stepWork.spreadVsiteForcesOnHost),
+                           "GPU update must wait for the force upload when GPU reduction does not "
+                           "produce the final forces");
+        GMX_RELEASE_ASSERT(!stepWork.spreadVsiteForcesOnHost || stepWork.copyFinalFToGpu,
+                           "Virtual-site forces spread on the host must be uploaded for the GPU "
+                           "update");
+    }
+}
+
 StepWorkload setupStepWorkload(const int                     legacyFlags,
                                ArrayRef<const gmx::MtsLevel> mtsLevels,
                                const int64_t                 step,
@@ -292,13 +354,6 @@ StepWorkload setupStepWorkload(const int                     legacyFlags,
                 simulationWork.useGpuNonbonded,
                 "Can only offload buffer ops if nonbonded computation is also offloaded");
     }
-    if (!computeSlowForces)
-    {
-        GMX_RELEASE_ASSERT(!(flags.computeEnergy || flags.computeVirial || flags.computeDhdl),
-                           "Energies, virial or dH/dlambda were requested on "
-                           "a fast MTS step, where they would lack the slow components");
-    }
-
     flags.useGpuXBufferOps = simulationWork.useGpuXBufferOpsWhenAllowed && !flags.doNeighborSearch;
     // on virial steps the CPU reduction path is taken
     flags.useGpuFBufferOps = simulationWork.useGpuFBufferOpsWhenAllowed && !flags.computeVirial;
@@ -327,11 +382,29 @@ StepWorkload setupStepWorkload(const int                     legacyFlags,
     flags.copyVFromGpuForIO = simulationWork.useGpuUpdate
                               && (do_per_step(step, outputControl.nstvout)
                                   || (writeCheckpoint.value() && EI_STATE_VELOCITY(inputrec.eI)));
+    // Virtual-site forces are spread on the host with CPU update, and with GPU update on virial
+    // steps (for the shift-force virial) and on force-output steps. Otherwise, with GPU update,
+    // they are spread on the GPU within the update, also when the forces were uploaded from
+    // the host before the update.
+    // NOTE: With GPU update, the virial and force output are the only host-side consumers of
+    // spread vsite forces. Any new consumer needs to be added to the condition below.
+    // NOTE: The GPU vsite spreading in UpdateConstrainGpu::integrate() is controlled by
+    // spreadVsiteForcesOnGpu, so the two flags must stay mutually exclusive.
+    const bool haveVsiteForceWork = simulationWork.haveVirtualSites && flags.computeForces;
+    flags.spreadVsiteForcesOnHost = haveVsiteForceWork
+                                    && (!simulationWork.useGpuUpdate || flags.computeVirial
+                                        || do_per_step(step, outputControl.nstfout));
+    flags.spreadVsiteForcesOnGpu =
+            haveVsiteForceWork && simulationWork.useGpuUpdate && !flags.spreadVsiteForcesOnHost;
     // CPU VSite spreading and staged PME-PP comms modify forces on host after reduction and before integration
     flags.copyReducedFFromGpu = flags.useGpuFBufferOps
                                 && (!simulationWork.useGpuUpdate || simulationWork.useCpuPmePpCommunication
-                                    || simulationWork.haveVirtualSites);
-
+                                    || flags.spreadVsiteForcesOnHost);
+    flags.copyFinalFToGpu =
+            simulationWork.useGpuUpdate && (!flags.useGpuFBufferOps || flags.copyReducedFFromGpu);
+    flags.copyFinalFFromGpu = flags.useGpuFBufferOps && simulationWork.useGpuUpdate
+                              && !flags.copyReducedFFromGpu && do_per_step(step, outputControl.nstfout);
+    validateStepWorkload(simulationWork, flags, step, outputControl);
     return flags;
 }
 

@@ -41,8 +41,12 @@
 
 #include "h5md_framedataset.h"
 
+#include "gromacs/fileio/h5md/binary_information.h"
 #include "gromacs/fileio/h5md/exceptions.h"
+#include "gromacs/fileio/h5md/h5md_compound_type.h"
+#include "gromacs/fileio/h5md/h5md_compression.h"
 #include "gromacs/fileio/h5md/h5md_guard.h"
+#include "gromacs/fileio/h5md/h5md_topologycompound.h"
 #include "gromacs/utility/arrayref.h"
 #include "gromacs/utility/basedefinitions.h"
 #include "gromacs/utility/gmxassert.h"
@@ -54,7 +58,8 @@ namespace gmx
 
 ///@{
 //! \brief Return the frame dimensions for the data set dimensions.
-template<typename ValueType, std::enable_if_t<std::is_arithmetic_v<ValueType>, bool> = true>
+template<typename ValueType,
+         std::enable_if_t<std::is_arithmetic_v<ValueType> || valueTypeIsHdf5CompoundType<ValueType>(), bool> = true>
 static DataSetDims getFrameDims(const DataSetDims& dataSetDims)
 {
     return DataSetDims(dataSetDims.cbegin() + 1, dataSetDims.cend());
@@ -138,7 +143,8 @@ H5mdFrameDataSet<ValueType>::H5mdFrameDataSet(H5mdDataSetBase<ValueType>&& dataS
     Base(std::move(dataSet)),
     extentDimsPrimitive_{ Base::dims() },
     frameDescription_{ extentDimsPrimitive_ },
-    numFrames_{ extentDimsPrimitive_[0] } // FrameDescription would throw above for dims.empty()
+    numFrames_{ extentDimsPrimitive_[0] }, // FrameDescription would throw above for dims.empty()
+    absoluteError_{ sz3CompressionIsAvailable() ? getSz3AbsoluteError(Base::id()) : std::nullopt }
 {
 }
 
@@ -153,6 +159,12 @@ H5mdFrameDataSet<ValueType>::~H5mdFrameDataSet() noexcept = default;
 
 template<typename ValueType>
 H5mdFrameDataSet<ValueType>::H5mdFrameDataSet(H5mdFrameDataSet<ValueType>&&) noexcept = default;
+
+template<typename ValueType>
+std::optional<double> H5mdFrameDataSet<ValueType>::absoluteError() const
+{
+    return absoluteError_;
+}
 
 template<typename ValueType>
 const DataSetDims& H5mdFrameDataSet<ValueType>::frameDims() const
@@ -279,5 +291,9 @@ template class H5mdScalarFrameDataSet<float>;
 template class H5mdScalarFrameDataSet<double>;
 template class H5mdScalarFrameDataSet<BasicVector<float>>;
 template class H5mdScalarFrameDataSet<BasicVector<double>>;
+
+template class H5mdFrameDataSet<MoleculeBlock>;
+
+template class H5mdScalarFrameDataSet<MoleculeBlock>;
 
 } // namespace gmx

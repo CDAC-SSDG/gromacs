@@ -32,9 +32,12 @@
  * the research papers on the package. Check out https://www.gromacs.org.
  */
 
-/*! \brief Definitions of H5md data set base class.
+/*! \internal \file
+ * \brief Definitions of H5md data set base class.
  *
  * \author Petter Johansson <pettjoha@kth.se>
+ * \author Yang Zhang <yang.zhang@scilifelab.se>
+ * \ingroup module_fileio
  */
 
 #include "gmxpre.h"
@@ -43,9 +46,14 @@
 
 #include <algorithm>
 
+#include "gromacs/fileio/h5md/binary_information.h"
 #include "gromacs/fileio/h5md/exceptions.h"
+#include "gromacs/fileio/h5md/h5md_compound_type.h"
+#include "gromacs/fileio/h5md/h5md_compression.h"
 #include "gromacs/fileio/h5md/h5md_guard.h"
+#include "gromacs/fileio/h5md/h5md_topologycompound.h"
 #include "gromacs/fileio/h5md/h5md_type.h"
+#include "gromacs/fileio/h5md/h5md_util.h"
 #include "gromacs/utility/arrayref.h"
 #include "gromacs/utility/basedefinitions.h"
 #include "gromacs/utility/exceptions.h"
@@ -72,15 +80,22 @@ static hsize_t getNumDims(const hid_t dataSetHandle) noexcept
 //! \brief Helper function to open a data set and throw with a unique error message if it fails.
 static hid_t openDataSet(const hid_t container, const char* name)
 {
-    const hid_t handle = H5Dopen(container, name, H5P_DEFAULT);
-    GMX_H5MD_THROW_UPON_INVALID_HID(handle, formatString("Cannot open data set with name %s.", name));
-    return handle;
+    // Guard handle to ensure that it is closed in case we throw
+    auto [dataSet, dataSetGuard] = makeH5mdDataSetGuard(H5Dopen(container, name, H5P_DEFAULT));
+    GMX_H5MD_THROW_UPON_INVALID_HID(dataSet, formatString("Cannot open data set with name %s.", name));
+    GMX_H5MD_THROW_UPON_ERROR(!sz3CompressionIsAvailable() && isCompressedWithSz3(dataSet),
+                              formatString("Cannot open data set at %s: it uses SZ3 compression "
+                                           "and GROMACS is built without SZ3 support",
+                                           getHandlePath(dataSet).value_or("<unknown>").c_str()));
+    dataSetGuard.dismiss();
+    return dataSet;
 }
 
 /*! \brief Verify that the data set is consistent for its templated \c ValueType.
  *
  * Verifies:
- * 1. That the base primitive of ValueType matches the internal HDF5 data set \p storedDataType.
+ * 1. That the base primitive of ValueType matches the internal HDF5 data set \p storedDataType,
+ *    or, for a compound type, that its members match in name and type.
  * 2. That the primitive data set dimensions \p dims can store values of the templated \c ValueType.
  *
  * \param[in] storedDataType Data type of data set.
@@ -96,22 +111,25 @@ static void verifyDataSetConsistency(const hid_t storedDataType, const DataSetDi
         GMX_H5MD_THROW_UPON_ERROR(dims.empty() || dims.back() != DIM,
                                   "Could not open data set: inner dimension of data set must = 3 "
                                   "for BasicVector<float>");
-        GMX_H5MD_THROW_UPON_ERROR(!valueTypeIsDataType<float>(storedDataType),
-                                  "Could not open data set: compiled type parameter does not match "
-                                  "the primitive type of the data set");
     }
     else if constexpr (std::is_same_v<ValueType, BasicVector<double>>)
     {
         GMX_H5MD_THROW_UPON_ERROR(dims.empty() || dims.back() != DIM,
                                   "Could not open data set: inner dimension of data set must = 3 "
                                   "for BasicVector<double>");
-        GMX_H5MD_THROW_UPON_ERROR(!valueTypeIsDataType<double>(storedDataType),
-                                  "Could not open data set: compiled type parameter does not match "
-                                  "the primitive type of the data set");
+    }
+
+    if constexpr (valueTypeIsHdf5CompoundType<ValueType>())
+    {
+        GMX_H5MD_THROW_UPON_ERROR(
+                !ValueType::matches(storedDataType),
+                formatString("Could not open data set: compiled struct type parameter %s does not "
+                             "match the data type of the data set",
+                             ValueType::sc_typeName));
     }
     else
     {
-        GMX_H5MD_THROW_UPON_ERROR(!valueTypeIsDataType<ValueType>(storedDataType),
+        GMX_H5MD_THROW_UPON_ERROR(!valueTypeIsSameClassAsDataType<ValueType>(storedDataType),
                                   "Could not open data set: compiled type parameter does not match "
                                   "the primitive type of the data set");
     }
@@ -159,6 +177,7 @@ static bool checkBufferSize(const ArrayRef<const ValueType> values,
     return numValues == numPointsIn(memoryDataSpace) && numValues == numPointsIn(fileDataSpace);
 }
 
+//! \brief Reclaim the memory that HDF5 allocated for the variable-length data in \p values; return whether it succeeded.
 template<typename ValueType>
 static bool reclaimMemory(const ArrayRef<ValueType> values,
                           const hid_t               memoryDataType,
@@ -188,6 +207,7 @@ static bool reclaimMemory(const ArrayRef<ValueType> values,
     }
 }
 
+//! \brief Read fixed-length strings from \p dataSet into \p stringValues; return whether the read succeeded.
 static bool readFixedLengthStringsFromDataSet(const hid_t           dataSet,
                                               const hid_t           nativeDataType,
                                               const hid_t           memoryDataSpace,
@@ -219,6 +239,7 @@ static bool readFixedLengthStringsFromDataSet(const hid_t           dataSet,
     return readWasSuccessful;
 }
 
+//! \brief Read variable-length strings from \p dataSet into \p stringValues; return whether the read succeeded.
 static bool readVariableLengthStringsFromDataSet(const hid_t           dataSet,
                                                  const hid_t           nativeDataType,
                                                  const hid_t           memoryDataSpace,
@@ -254,6 +275,7 @@ static bool readVariableLengthStringsFromDataSet(const hid_t           dataSet,
     return readWasSuccessful;
 }
 
+//! \brief Write \p stringsToWrite to \p dataSet as fixed-length strings; return whether the write succeeded.
 static bool writeFixedLengthStringsToDataSet(const hid_t                 dataSet,
                                              const hid_t                 nativeDataType,
                                              const hid_t                 memoryDataSpace,
@@ -283,6 +305,7 @@ static bool writeFixedLengthStringsToDataSet(const hid_t                 dataSet
            >= 0;
 }
 
+//! \brief Write \p stringsToWrite to \p dataSet as variable-length strings; return whether the write succeeded.
 static bool writeVariableLengthStringsToDataSet(const hid_t                 dataSet,
                                                 const hid_t                 nativeDataType,
                                                 const hid_t                 memoryDataSpace,
@@ -304,13 +327,53 @@ static bool writeVariableLengthStringsToDataSet(const hid_t                 data
            >= 0;
 }
 
+/*! \brief Return the in-memory (native) data type to use for a data set.
+ *
+ * The returned type is used to translate from our in-memory types
+ * to the \p storedDataType of the HDF5 data set (in-file). Thus we
+ * derive the returned type for our compiled \c ValueType whenever
+ * possible.
+ *
+ * For std::string data types we need additional information that is
+ * only available in \p storedDataType and so derive the returned type
+ * from it.
+ *
+ * Compound types return their own layout. H5Tget_native_type() would
+ * recompute the member offsets from the native alignment, which differs
+ * from the struct when it holds a member that is not stored.
+ */
+template<typename ValueType>
+static hid_t getMemoryDataType(const hid_t storedDataType)
+{
+    if constexpr (std::is_same_v<ValueType, BasicVector<float>>)
+    {
+        return getMemoryDataType<float>(storedDataType);
+    }
+    else if constexpr (std::is_same_v<ValueType, BasicVector<double>>)
+    {
+        return getMemoryDataType<double>(storedDataType);
+    }
+    else if constexpr (std::is_same_v<ValueType, std::string>)
+    {
+        return H5Tget_native_type(storedDataType, H5T_DIR_DEFAULT);
+    }
+    else if constexpr (valueTypeIsHdf5CompoundType<ValueType>())
+    {
+        return ValueType::constructHdf5DataType();
+    }
+    else
+    {
+        return H5Tcopy(hdf5DataTypeFor<ValueType>());
+    }
+}
+
 } // namespace
 
 template<typename ValueType>
 H5mdDataSetBase<ValueType>::H5mdDataSetBase(const hid_t dataSetHandle) :
     dataSet_{ dataSetHandle },
     storedDataType_{ H5Dget_type(dataSet_) },
-    nativeDataType_{ H5Tget_native_type(storedDataType_, H5T_DIR_DEFAULT) },
+    nativeDataType_{ getMemoryDataType<ValueType>(storedDataType_) },
     numDims_{ getNumDims(dataSet_) }
 {
     GMX_H5MD_THROW_UPON_INVALID_HID(dataSet_, "Invalid handle to data set.");
@@ -424,6 +487,10 @@ template class H5mdDataSetBase<double>;
 template class H5mdDataSetBase<BasicVector<float>>;
 template class H5mdDataSetBase<BasicVector<double>>;
 template class H5mdDataSetBase<std::string>;
+
+template class H5mdDataSetBase<MoleculeBlock>;
+template class H5mdDataSetBase<ParticleData>;
+template class H5mdDataSetBase<SequenceData>;
 
 } // namespace gmx
 

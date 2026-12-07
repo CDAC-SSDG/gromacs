@@ -65,12 +65,12 @@
 #include "gromacs/fileio/xtcio.h"
 #include "gromacs/fileio/xvgr.h"
 #include "gromacs/math/do_fit.h"
-#include "gromacs/math/functions.h"
 #include "gromacs/mdtypes/md_enums.h"
 #include "gromacs/pbcutil/pbc.h"
 #include "gromacs/pbcutil/pbcmethods.h"
 #include "gromacs/pbcutil/rmpbc.h"
 #include "gromacs/topology/atoms.h"
+#include "gromacs/topology/chainid.h"
 #include "gromacs/topology/index.h"
 #include "gromacs/topology/mtop_util.h"
 #include "gromacs/topology/topology.h"
@@ -80,6 +80,7 @@
 #include "gromacs/utility/basedefinitions.h"
 #include "gromacs/utility/cstringutil.h"
 #include "gromacs/utility/fatalerror.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/futil.h"
 #include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/real.h"
@@ -549,7 +550,8 @@ int gmx_trjconv(int argc, char* argv[])
           FALSE,
           etBOOL,
           { &bCONECT },
-          "Add CONECT PDB records when writing [REF].pdb[ref] files. Useful "
+          "Add connectivity records when writing [REF].pdb[ref] (CONECT) or "
+          "[REF].cif[ref] ([TT]struct_conn[tt]) files. Useful "
           "for visualization of non-standard molecules, e.g. "
           "coarse grained ones. Can only be done when a topology (tpr) file "
           "is present" }
@@ -757,7 +759,7 @@ int gmx_trjconv(int argc, char* argv[])
 
         /* Determine whether to read a topology */
         bTPS = (ftp2bSet(efTPS, NFILE, fnm) || bRmPBC || bReset || bPBCcomMol || bCluster
-                || (ftp == efGRO) || (ftp == efPDB) || bCONECT);
+                || (ftp == efGRO) || (ftp == efPDB) || (ftp == efCIF) || bCONECT);
 
         /* Determine if when can read index groups */
         bIndex = (bIndex || bTPS);
@@ -768,13 +770,16 @@ int gmx_trjconv(int argc, char* argv[])
         bool                        haveFullTopology = false;
         std::unique_ptr<gmx_mtop_t> mtop;
 
-        // If we are converting from TNG to TNG we prefer to copy topology
-        // data from the existing file. If not, we try to read it from
-        // an input topology file.
+        // If we are converting from TNG to TNG or H5MD to H5MD we prefer
+        // to copy topology data from the existing file. If not, we try to
+        // read it from an input topology file.
         const bool tngOutputRequiresMolecularTopology =
                 fn2ftp(out_file) == efTNG && fn2ftp(in_file) != efTNG;
+        const bool h5mdOutputRequiresMolecularTopology =
+                fn2ftp(out_file) == efH5MD && fn2ftp(in_file) != efH5MD;
 
-        const bool molecularTopologyRequired = bTPS || tngOutputRequiresMolecularTopology;
+        const bool molecularTopologyRequired =
+                bTPS || tngOutputRequiresMolecularTopology || h5mdOutputRequiresMolecularTopology;
         if (molecularTopologyRequired)
         {
             mtop = std::make_unique<gmx_mtop_t>();
@@ -824,6 +829,17 @@ int gmx_trjconv(int argc, char* argv[])
             block = std::make_unique<t_block>(gmx_mtop_molecules_t_block(*mtop));
             interactionDefinitions =
                     std::make_unique<InteractionDefinitions>(gmx_mtop_to_InteractionDefinitions(*mtop));
+
+            const bool outputFormatWritesChainIds = fn2ftp(out_file) == efPDB || fn2ftp(out_file) == efCIF;
+            // Only make chain IDs if we have the full topology, otherwise
+            // any IDs (possibly) read from top_file will be cleared.
+            // TODO: When we have the capability, improve this conditional
+            // by analyzing data in t_atoms to determine whether we need
+            // to generate IDs.
+            if (outputFormatWritesChainIds && haveFullTopology)
+            {
+                tpx_make_chain_identifiers(atoms.get(), block.get());
+            }
 
             std::strncpy(top_title, *mtop->name, 255);
             top_title[255] = '\0';
@@ -969,9 +985,9 @@ int gmx_trjconv(int argc, char* argv[])
         }
 
         // Make atoms struct for output of the selection into GRO,
-        // G96, or PDB files.
+        // G96, PDB or mmCIF files.
         std::optional<t_atoms> useatoms;
-        if ((ftp == efGRO) || ((ftp == efG96) && bTPS) || (ftp == efPDB))
+        if ((ftp == efGRO) || ((ftp == efG96) && bTPS) || (ftp == efPDB) || (ftp == efCIF))
         {
             /* get memory for stuff to go in .pdb file, and initialize
              * the pdbinfo structure part if the input has it.
@@ -1100,6 +1116,15 @@ int gmx_trjconv(int argc, char* argv[])
                                                               arrayRefFromArray(index, nout),
                                                               grpnm);
                     break;
+                case efH5MD:
+                    trxout = trjtools_gmx_prepare_h5md_writing(out_file,
+                                                               trxin,
+                                                               nout,
+                                                               haveFullTopology ? mtop.get() : nullptr,
+                                                               pbcType,
+                                                               gmx::arrayRefFromArray(index, nout));
+                    break;
+                case efCIF:
                 case efXTC:
                 case efTRR:
                     out = nullptr;
@@ -1524,6 +1549,16 @@ int gmx_trjconv(int argc, char* argv[])
                                 write_tng_frame(trxout, &frout);
                                 // TODO when trjconv behaves better: work how to read and write lambda
                                 break;
+                            case efH5MD:
+                                // TODO when trjconv behaves better: work how to read and write lambda
+                                write_h5md_frame(trxout, frout);
+                                break;
+                            case efCIF:
+                                // mmCIF needs atom/residue names, supplied via the
+                                // topology (-s) like GRO/PDB, then written by write_trxframe.
+                                frout.atoms  = &useatoms.value();
+                                frout.bAtoms = TRUE;
+                                [[fallthrough]];
                             case efTRR:
                             case efXTC:
                                 if (bSplitHere)
@@ -1713,6 +1748,10 @@ int gmx_trjconv(int argc, char* argv[])
             // atoms.
             sfree(useatoms->atomname);
             sfree(useatoms->atom);
+            if (useatoms->havePdbInfo)
+            {
+                sfree(useatoms->pdbinfo);
+            }
         }
         if (atoms)
         {

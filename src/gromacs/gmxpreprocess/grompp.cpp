@@ -86,7 +86,6 @@
 #include "gromacs/imd/imd.h"
 #include "gromacs/math/arrayrefwithpadding.h"
 #include "gromacs/math/boxmatrix.h"
-#include "gromacs/math/functions.h"
 #include "gromacs/math/units.h"
 #include "gromacs/mdlib/calc_verletbuf.h"
 #include "gromacs/mdlib/constr.h"
@@ -122,6 +121,7 @@
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/fatalerror.h"
 #include "gromacs/utility/filestream.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/futil.h"
 #include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/keyvaluetree.h"
@@ -767,9 +767,11 @@ void new_status(const char*                                 topfile,
     /* Discourage using the, previously common, setup of applying constraints
      * to all bonds with force fields that have been parametrized with H-bond
      * constraints only. Do not print note with large timesteps or vsites.
+     * Note that the interaction lists in sys are not yet filled here,
+     * so we need to count the interactions using mi.
      */
     if (opts->nshake == eshALLBONDS && ffParametrizedWithHBondConstraints && ir->delta_t < 0.0026
-        && gmx_mtop_ftype_count(*sys, InteractionFunction::VirtualSite3FixedDistance) == 0)
+        && nint_ftype(sys, *mi, InteractionFunction::VirtualSite3FixedDistance) == 0)
     {
         wi->setFileAndLineNumber("unknown", -1);
         wi->addNote(

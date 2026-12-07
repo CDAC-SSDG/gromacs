@@ -334,7 +334,7 @@ macro (gmx_c_flags)
 
     # msvc
     if (MSVC)
-        # disable warnings for: 
+        # disable warnings for:
         #      forcing value to bool
         #      "this" in initializer list
         #      deprecated (posix, secure) functions
@@ -533,6 +533,10 @@ function(gmx_warn_on_everything target)
     # difference and there's no good way to suppress this on a
     # case-by-base basis.
     gmx_target_warning_suppression(${target} "-Wno-float-equal" HAS_WARNING_NO_FLOAT_EQUAL)
+
+    # Many false-posisitves and/or suggestions to do manual code annotation
+    gmx_target_warning_suppression(${target} "-Wno-lifetime-safety" HAS_WARNING_NO_LIFETIME_SAFETY)
+    gmx_target_warning_suppression(${target} "-Wno-lifetime-safety-suggestions" HAS_WARNING_NO_LIFETIME_SAFETY_SUGGESTIONS)
 
     if(GMX_GPU_SYCL)
         # Intel oneAPI compiler warns about compiling kernels with non-32 subgroups for CUDA devices.

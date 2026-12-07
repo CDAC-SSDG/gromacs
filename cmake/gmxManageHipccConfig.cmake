@@ -163,7 +163,7 @@ gmx_hip_check_single_flag("-fcuda-flush-denormals-to-zero")
 gmx_hip_check_single_flag("-fno-slp-vectorize")
 gmx_hip_check_single_flag("-Wno-unused-command-line-argument")
 # currently ROCm 6.2.x spams warnings about missing occupancy targets during the
-# compilation of the GPU kernels. We silence this warning here to prevent builds 
+# compilation of the GPU kernels. We silence this warning here to prevent builds
 # failing because of that.
 gmx_hip_check_single_flag("-Wno-pass-failed")
 
@@ -201,7 +201,7 @@ endif()
 # We are not using the wrapper that comes with the ROCm toolkit but are
 # relying directly on the built-in support in CMake to do that.
 function(gmx_hip_add_library TARGET)
-    add_definitions(-DHAVE_CONFIG_H)
+    add_compile_definitions(HAVE_CONFIG_H)
 
     # Now add all the compilation options
     gmx_device_target_compile_options(HIP_${TARGET}_CXXFLAGS)

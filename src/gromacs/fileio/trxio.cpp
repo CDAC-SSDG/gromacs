@@ -50,12 +50,14 @@
 #include <vector>
 
 #include "gromacs/fileio/checkpoint.h"
+#include "gromacs/fileio/cifio.h"
 #include "gromacs/fileio/confio.h"
 #include "gromacs/fileio/filetypes.h"
 #include "gromacs/fileio/g96io.h"
 #include "gromacs/fileio/gmxfio.h"
 #include "gromacs/fileio/gmxfio_xdr.h"
 #include "gromacs/fileio/groio.h"
+#include "gromacs/fileio/h5md/binary_information.h"
 #include "gromacs/fileio/h5md/h5md.h"
 #include "gromacs/fileio/oenv.h"
 #include "gromacs/fileio/pdbio.h"
@@ -65,7 +67,7 @@
 #include "gromacs/fileio/trrio.h"
 #include "gromacs/fileio/xdrf.h"
 #include "gromacs/fileio/xtcio.h"
-#include "gromacs/math/functions.h"
+#include "gromacs/mdtypes/inputrec.h"
 #include "gromacs/mdtypes/md_enums.h"
 #include "gromacs/topology/atoms.h"
 #include "gromacs/topology/symtab.h"
@@ -76,10 +78,12 @@
 #include "gromacs/utility/cstringutil.h"
 #include "gromacs/utility/exceptions.h"
 #include "gromacs/utility/fatalerror.h"
+#include "gromacs/utility/functions.h"
 #include "gromacs/utility/futil.h"
 #include "gromacs/utility/gmxassert.h"
 #include "gromacs/utility/real.h"
 #include "gromacs/utility/smalloc.h"
+#include "gromacs/utility/unique_cptr.h"
 #include "gromacs/utility/vec.h"
 #include "gromacs/utility/vectypes.h"
 
@@ -109,6 +113,8 @@ struct t_trxstatus
     int                        fileType = efNR;
     int                        natoms   = 0;
     std::vector<char>          persistent_line; /* Persistent line for reading g96 trajectories */
+    std::unique_ptr<CifTrajectory> cifReader; /* Parsed multi-model mmCIF being read frame by frame */
+    int numCifModelsWritten = 0; /* Number of models already streamed to an mmCIF trajectory */
 #if GMX_USE_PLUGINS
     gmx_vmdplugin_t* vmdplugin;
 #endif
@@ -445,6 +451,23 @@ int write_trxframe_indexed(t_trxstatus* status, const t_trxframe* fr, int nind, 
                                       FALSE);
             }
             break;
+        case efCIF:
+            if (!fr->bAtoms)
+            {
+                gmx_fatal(FARGS, "Can not write a %s file without atom names", ftp2ext(status->fileType));
+            }
+            CifIO::writeTrajectoryFrame(gmx_fio_getfp(status->fio),
+                                        nullptr,
+                                        fr->atoms,
+                                        fr->x,
+                                        fr->box,
+                                        nind,
+                                        ind,
+                                        status->numCifModelsWritten + 1,
+                                        status->numCifModelsWritten == 0,
+                                        gc);
+            status->numCifModelsWritten++;
+            break;
         case efG96:
             sprintf(title, "frame t= %.3f", fr->time);
             write_g96_conf(gmx_fio_getfp(status->fio), title, fr, nind, ind);
@@ -513,9 +536,69 @@ t_trxstatus* trjtools_gmx_prepare_tng_writing(const std::filesystem::path& filen
     return out;
 }
 
+t_trxstatus* trjtools_gmx_prepare_h5md_writing(const std::filesystem::path& outputFileName,
+                                               t_trxstatus*                 inputFileStatus,
+                                               const int                    numParticles,
+                                               const gmx_mtop_t*            mtop,
+                                               const PbcType                pbcType,
+                                               gmx::ArrayRef<const int>     index)
+{
+    gmx::unique_cptr<t_trxstatus, close_trx> outputFileStatus(new t_trxstatus);
+
+    // At some point we may want this to also set up files for appending
+    // data, but for now we only allow new files to be created.
+    outputFileStatus->fileType = efH5MD;
+    outputFileStatus->h5md = std::make_unique<gmx::H5md>(outputFileName, gmx::H5mdFileMode::Write);
+    if (inputFileStatus != nullptr && inputFileStatus->h5md != nullptr)
+    {
+        try
+        {
+            outputFileStatus->h5md->setupFromOtherFile(*inputFileStatus->h5md, index, "system");
+        }
+        catch (const gmx::FileIOError&)
+        {
+            GMX_THROW(gmx::FileIOError(gmx::formatString(
+                    "Cannot read required data from input H5MD file when creating output file %s",
+                    outputFileName.string().c_str())));
+        }
+    }
+    else
+    {
+        // To set up the file we need the number of particles and pbc type
+        // for the system.
+        gmx_mtop_t mtopFallback;
+        mtopFallback.natoms = numParticles;
+        t_inputrec inputRecord;
+        inputRecord.pbcType = pbcType;
+
+        // We can only write the topology if we have one and we are writing
+        // data for the entire system (until we know what to do for selections)
+        const bool writeTopology = mtop != nullptr && mtop->natoms == numParticles;
+        outputFileStatus->h5md->setupFileFromInput(
+                writeTopology ? *mtop : mtopFallback, inputRecord, index, "system");
+    }
+
+    return outputFileStatus.release();
+}
+
 void write_tng_frame(t_trxstatus* status, const t_trxframe* frame)
 {
     gmx_write_tng_from_trxframe(status->tng, frame, -1);
+}
+
+void write_h5md_frame(t_trxstatus* status, const t_trxframe& frame)
+{
+    status->h5md->writeNextFrame(
+            frame.bX ? gmx::constArrayRefFromArray(reinterpret_cast<const gmx::RVec*>(frame.x), frame.natoms)
+                     : gmx::ArrayRef<const gmx::RVec>{},
+            frame.bV ? gmx::constArrayRefFromArray(reinterpret_cast<const gmx::RVec*>(frame.v), frame.natoms)
+                     : gmx::ArrayRef<const gmx::RVec>{},
+            frame.bF ? gmx::constArrayRefFromArray(reinterpret_cast<const gmx::RVec*>(frame.f), frame.natoms)
+                     : gmx::ArrayRef<const gmx::RVec>{},
+            frame.box,
+            frame.step,
+            frame.time,
+            frame.bPrec && gmx::sz3CompressionIsAvailable() ? std::make_optional(frame.prec) : std::nullopt);
 }
 
 int write_trxframe(t_trxstatus* status, const t_trxframe* fr, gmx_conect gc)
@@ -596,6 +679,32 @@ int write_trxframe(t_trxstatus* status, const t_trxframe* fr, gmx_conect gc)
                               gc);
             }
             break;
+        case efCIF:
+        {
+            if (!fr->bAtoms)
+            {
+                gmx_fatal(FARGS,
+                          "Can not write a %s file without atom names",
+                          ftp2ext(gmx_fio_getftp(status->fio)));
+            }
+            std::vector<int> allIndex(fr->natoms);
+            for (int i = 0; i < fr->natoms; i++)
+            {
+                allIndex[i] = i;
+            }
+            CifIO::writeTrajectoryFrame(gmx_fio_getfp(status->fio),
+                                        nullptr,
+                                        fr->atoms,
+                                        fr->x,
+                                        fr->box,
+                                        fr->natoms,
+                                        allIndex.data(),
+                                        status->numCifModelsWritten + 1,
+                                        status->numCifModelsWritten == 0,
+                                        gc);
+            status->numCifModelsWritten++;
+            break;
+        }
         case efG96: write_g96_conf(gmx_fio_getfp(status->fio), title, fr, -1, nullptr); break;
         default:
             gmx_fatal(FARGS, "Sorry, write_trxframe can not write %s", ftp2ext(status->fileType));
@@ -818,6 +927,34 @@ static int pdb_first_x(t_trxstatus* status, FILE* fp, t_trxframe* fr)
     return fr->natoms;
 }
 
+static bool cif_next_x(t_trxstatus* status, t_trxframe* fr)
+{
+    // The whole mmCIF file was parsed in cif_first_x; hand out one model per call.
+    return status->cifReader != nullptr && status->cifReader->readNextFrame(fr);
+}
+
+static int cif_first_x(t_trxstatus* status, const std::filesystem::path& fn, t_trxframe* fr)
+{
+    initcount(status);
+
+    fprintf(stderr, "Reading frames from cif file");
+    status->cifReader = CifIO::openTrajectory(fn);
+    if (status->cifReader == nullptr)
+    {
+        fr->natoms = 0;
+        return 0;
+    }
+    fr->natoms = status->cifReader->numAtoms();
+    if (fr->natoms == 0)
+    {
+        gmx_fatal(FARGS, "\nNo coordinates in cif file\n");
+    }
+    snew(fr->x, fr->natoms);
+    cif_next_x(status, fr);
+
+    return fr->natoms;
+}
+
 bool read_next_frame(const gmx_output_env_t* oenv, t_trxstatus* status, t_trxframe* fr)
 {
     int      ct;
@@ -888,6 +1025,7 @@ bool read_next_frame(const gmx_output_env_t* oenv, t_trxstatus* status, t_trxfra
             case efTNG: bRet = gmx_read_next_tng_frame(status->tng, fr, nullptr, 0); break;
             case efH5MD: bRet = status->h5md->readNextFrame(fr); break;
             case efPDB: bRet = pdb_next_x(status, gmx_fio_getfp(status->fio), fr); break;
+            case efCIF: bRet = cif_next_x(status, fr); break;
             case efGRO: bRet = gro_next_x_or_v(gmx_fio_getfp(status->fio), fr); break;
             default:
 #if GMX_USE_PLUGINS
@@ -1066,6 +1204,14 @@ bool read_first_frame(const gmx_output_env_t*      oenv,
             break;
         case efPDB:
             pdb_first_x(*status, gmx_fio_getfp(fio), fr);
+            if (fr->natoms)
+            {
+                printcount(*status, oenv, fr->time, FALSE);
+            }
+            bFirst = FALSE;
+            break;
+        case efCIF:
+            cif_first_x(*status, fn, fr);
             if (fr->natoms)
             {
                 printcount(*status, oenv, fr->time, FALSE);

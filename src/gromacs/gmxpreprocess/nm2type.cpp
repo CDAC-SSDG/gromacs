@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "gromacs/fileio/confio.h"
+#include "gromacs/gmxpreprocess/extendableforcefield.h"
 #include "gromacs/gmxpreprocess/fflibutil.h"
 #include "gromacs/gmxpreprocess/gpp_atomtype.h"
 #include "gromacs/gmxpreprocess/grompp_impl.h"
@@ -135,15 +136,39 @@ static void rd_nm2type_file(const std::filesystem::path& filename, int* nnm, t_n
     *nmp = nm2t;
 }
 
-t_nm2type* rd_nm2type(const std::filesystem::path& ffdir, int* nnm)
+t_nm2type* rd_nm2type(const ExtendableForceField& forceField, int* nnm)
 {
-    auto ff       = fflib_search_file_end(ffdir, ".n2t", FALSE);
+    auto ff       = forceField.findAllPathsEndingWith(".n2t");
     *nnm          = 0;
     t_nm2type* nm = nullptr;
     for (const auto& filename : ff)
     {
         rd_nm2type_file(filename, nnm, &nm);
     }
+    return nm;
+}
+
+void free_nm2type(int nnm, t_nm2type* nm2t)
+{
+    for (int i = 0; i < nnm; i++)
+    {
+        sfree(nm2t[i].elem);
+        sfree(nm2t[i].type);
+        for (int j = 0; j < nm2t[i].nbonds; j++)
+        {
+            sfree(nm2t[i].bond[j]);
+        }
+        sfree(nm2t[i].bond);
+        sfree(nm2t[i].blen);
+    }
+    sfree(nm2t);
+}
+
+t_nm2type* rd_nm2type_from_file(const std::filesystem::path& filename, int* nnm)
+{
+    *nnm          = 0;
+    t_nm2type* nm = nullptr;
+    rd_nm2type_file(filename, nnm, &nm);
     return nm;
 }
 
@@ -364,6 +389,11 @@ int nm2type(int nnm, t_nm2type nm2t[], t_atoms* atoms, PreprocessingAtomTypes* a
     sfree(bbb);
     sfree(n_mask);
     sfree(m_mask);
+    for (int i = 0; i < maxbond; i++)
+    {
+        sfree(match[i]);
+    }
+    sfree(match);
 
     return nresolved;
 }

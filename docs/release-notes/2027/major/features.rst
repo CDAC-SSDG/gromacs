@@ -57,3 +57,92 @@ Configuring warns when a SYCL build for Intel GPUs is paired with a LibTorch
 without XPU support.
 
 :issue:`5754`
+
+Reading and writing of mmCIF/PDBx structure and trajectory files
+""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+
+|Gromacs| tools can now read and write structures in the mmCIF/PDBx format
+(``.cif``), the primary distribution format of the wwPDB. This covers entries
+that the legacy PDB format cannot express, including extended entry identifiers
+(the ``pdb_########`` form, up to 12 characters) and chemical-component
+identifiers of up to 5 characters. Multi-model ``.cif`` files can be read and
+written as trajectories, for example with :ref:`gmx trjconv`.
+
+With the ``-conect`` option of :ref:`gmx editconf` and :ref:`gmx trjconv`, atom
+connectivity is written as ``struct_conn`` records, the mmCIF counterpart of the
+PDB ``LINK`` and ``SSBOND`` records, and read back again.
+
+mmCIF allows chain identifiers of more than one character, while |Gromacs| stores
+a single character. Such identifiers are truncated to their first character, and
+a warning naming them is printed.
+
+:issue:`4753`
+
+New I/O format for neural network potentials
+""""""""""""""""""""""""""""""""""""""""""""
+
+The I/O format for neural network potentials in the NNPot interface has been changed to a 
+dictionary-based format. This allows for more flexibility in the input and output of the NNP model,
+and will make it easier to add new features in the future. In particular, the ``model-inputX``
+:ref:`mdp` options have been removed, and instead all available inputs are always passed to
+the model as a dictionary. Similarly, the model is now expected to return a dictionary containing
+the energy and forces, instead of a tuple. Note that this change is not backward-compatible, and 
+models exported for use with past GROMACS versions will no longer work. For more details on how to
+use the new I/O format, please see the :ref:`NNPot section in the reference manual<nnpot>`.
+
+Stochastic dynamics simulations with GPU update
+"""""""""""""""""""""""""""""""""""""""""""""""
+
+Simulations using the stochastic dynamics (langevin) integrator
+can now be run with the update step done on the GPU for the CUDA,
+HIP and SYCL backends. This feature currently needs to be enabled
+by explicitly setting ``-update gpu`` on the command line. 
+
+Collective variables module (Colvars) update
+""""""""""""""""""""""""""""""""""""""""""""
+
+The (`Colvars <https://colvars.github.io>`_) library for enhanced sampling simulations packaged with |Gromacs| has been updated to version 2026-09-10.
+
+Highlights include:
+
+- Added the Lepton library from `OpenMM <https://github.com/openmm/openmm>`_ to |Gromacs| to support custom mathematical expressions in Colvars (see the `Lepton section <https://colvars.github.io/gromacs-2027/colvars-refman-gromacs.html#sec:colvar_custom_function>`_ of the Colvars doc page for details)
+- Faster and more numerically robust coordination-number calculations
+- Improved collective-variable grids, added weighted Poisson integration
+- Added support for harmonic walls that start with zero force constants
+
+A complete list of changes can be found in merge request `6351 <https://gitlab.com/gromacs/gromacs/-/merge_requests/6351>`_.
+
+For documentation see :ref:`this section <colvars>` of the |Gromacs| doc and the corresponding
+Colvars doc page at `https://colvars.github.io/gromacs-2027 <https://colvars.github.io/gromacs-2027>`_.
+
+NNPot pairlist cutoff now accounts for pairlist lifetime
+""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+
+Prior to this change, the NNPot pairlist cutoff was set exactly to the user-defined cutoff.
+However, if ``nstlist`` is set to a value greater than 1, the pairlist passed to the NNPot
+model might be missing pairs that moved into the cutoff region since the last pairlist update.
+If this is not accounted for, the NNPot model will not be able to compute the exact forces
+and energies. Instead of relying on the user to set a larger cutoff, the NNPot pairlist cutoff
+is now automatically increased by a buffer that accounts for the value of ``nstlist``. The buffer
+is calculated as twice the RMSD of the atomic displacements over the pairlist lifetime.
+The pairlist passed to the model is pruned at every step to only include pairs within
+the user-defined cutoff.
+
+Allow neural network potentials to add a virial contribution
+""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+
+Some neural network potentials are able to compute a virial stress contribution, e.g.
+by calculating the derivative of the potential energy with respect to an infinitesimal
+strain deformation. This contribution can now be taken into account by the NNPot interface,
+enabling simulations in the NPT ensemble with ML regions that contribute significantly
+to the virial. To enable this, the user should add an additional value to the return dictionary
+of the model, under the key ``virial``.
+Triangle constraints are now supported with GPU-resident update
+"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+
+Triangles of coupled constraints are now supported with GPU-resident update and LINCS.
+This can lead to performance improvements for systems with many such coupled constraints,
+for example when constraining water molecules with LINCS, or in coarse-grained models like Martini.
+Thus, |Gromacs| will no longer throw an error on such systems when specifying ``-update gpu``.
+
+:issue:`5665`
