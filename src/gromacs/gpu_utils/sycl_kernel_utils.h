@@ -115,7 +115,7 @@ constexpr bool compilingForHost()
 #endif
     // We need to list all valid device targets here
 
-#if GMX_SYCL_ACPP
+#if GMX_SYCL_PARAS
 #    ifndef __SYCL_DEVICE_ONLY__
     return true;
 #    endif

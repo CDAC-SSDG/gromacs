@@ -64,14 +64,14 @@
 
 #if VKFFT_BACKEND == 1 // CUDA
 using NativeDevice = int;
-#    if GMX_SYCL_ACPP
+#    if GMX_SYCL_ACPP || GMX_SYCL_PARAS
 static constexpr auto sc_syclBackend = sycl::backend::cuda;
 #    elif GMX_SYCL_DPCPP
 static constexpr auto sc_syclBackend = sycl::backend::ext_oneapi_cuda;
 #    endif
 #elif VKFFT_BACKEND == 2 // HIP
 using NativeDevice = hipDevice_t;
-#    if GMX_SYCL_ACPP
+#    if GMX_SYCL_ACPP || GMX_SYCL_PARAS
 static constexpr auto sc_syclBackend = sycl::backend::hip;
 #    elif GMX_SYCL_DPCPP
 #        include <sycl/ext/oneapi/backend/hip.hpp>
